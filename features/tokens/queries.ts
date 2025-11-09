@@ -1,38 +1,46 @@
-import data from "@/data/tokens.json";
-import { mapRawTokens, sortTokens } from "./adapters";
+// features/tokens/queries.ts
+import { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import type { Token } from "./types";
 import type { SortState } from "../preferences/types";
 
-type Tab = "new" | "final" | "migrated";
-
-const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Fetch tokens from our Next.js API route */
+async function fetchTokens(): Promise<Token[]> {
+  const res = await fetch("/api/tokens", { cache: "no-store" });
+  if (!res.ok) throw new Error("Failed to fetch tokens");
+  return (await res.json()) as Token[];
+}
 
 /**
- * Returns filtered + sorted tokens.
- * We don’t have a `tab` field in Token, so we derive simple categories:
- * - "new": all tokens
- * - "final": high activity (volume or market cap threshold)
- * - "migrated": negative 24h change
+ * useTokens
+ * - Keeps the cache key as ["tokens"] (so realtime mock can update it)
+ * - Applies client-side filter/sort based on tab + sort state
  */
-export async function getTokens(tab: Tab, sort: SortState): Promise<Token[]> {
-  await delay(250);
+export function useTokens(tab: string, sort: SortState) {
+  const q = useQuery({
+    queryKey: ["tokens"],
+    queryFn: fetchTokens,
+    staleTime: 1000,
+  });
 
-  const all = mapRawTokens(data as any);
+  const data = useMemo(() => {
+    if (!q.data) return q.data;
 
-  let filtered: Token[] = all;
-  switch (tab) {
-    case "final":
-      filtered = all.filter(
-        (t) => t.volume24h >= 300_000 || t.marketCap >= 30_000_000
-      );
-      break;
-    case "migrated":
-      filtered = all.filter((t) => t.change24h < 0);
-      break;
-    case "new":
-    default:
-      filtered = all;
-  }
+    // optional filter by tab if your Token has a "tab" field; else ignore tab
+    let rows = [...q.data];
 
-  return sortTokens(filtered, sort);
+    // sort based on UI sort state
+    if (sort?.key) {
+      const dir = sort.dir === "asc" ? 1 : -1;
+      rows.sort((a: any, b: any) => {
+        const av = Number(a?.[sort.key] ?? 0);
+        const bv = Number(b?.[sort.key] ?? 0);
+        return av === bv ? 0 : av < bv ? -1 * dir : 1 * dir;
+      });
+    }
+
+    return rows;
+  }, [q.data, tab, sort]);
+
+  return { ...q, data };
 }

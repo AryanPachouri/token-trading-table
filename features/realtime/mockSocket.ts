@@ -1,50 +1,49 @@
-"use client";
+// features/realtime/mockSocket.ts
+// Lightweight mock "websocket" that jitters prices in the React Query cache.
 
-import { useEffect } from "react";
-import { DeltaEvent } from "./types";
-import { QueryClient, useQueryClient } from "@tanstack/react-query";
-import { makeRng, jitter } from "./rng";
+import { QueryClient } from "@tanstack/react-query";
 import type { Token } from "@/features/tokens/types";
 
-// A tiny in-memory "socket" that mutates cached tokens in-place every 2s.
-function tick(client: QueryClient) {
-  const keys = [
-    ["tokens", "new"],
-    ["tokens", "final"],
-    ["tokens", "migrated"]
-  ];
-  const rng = makeRng("seed-1");
+type Options = {
+  interval?: number; // ms
+  drift?: number; // max ±% change per tick (0.03 = 3%)
+};
 
-  keys.forEach((key) => {
-    const tokens = client.getQueryData<Token[]>(key);
-    if (!tokens || tokens.length === 0) return;
+/**
+ * Starts a mock price feed that updates the ['tokens'] query every interval.
+ * Returns a cleanup function to stop the feed.
+ */
+export function startMockPriceFeed(
+  queryClient: QueryClient,
+  { interval = 2000, drift = 0.03 }: Options = {}
+) {
+  const timer = setInterval(() => {
+    queryClient.setQueryData<Token[] | undefined>(["tokens"], (prev: Token[] | undefined) => {
+      if (!Array.isArray(prev)) return prev;
 
-    // pick 2 random rows to update
-    for (let i = 0; i < 2; i++) {
-      const idx = Math.floor(rng() * tokens.length);
-      const t = tokens[idx];
-      if (!t) continue; // <- add this guard
-      const newPrice = jitter(rng, t.price, 0.01);
-      const chg = ((newPrice - t.price) / t.price) * 100;
-      const ev: DeltaEvent = {
-        id: t.id,
-        price: newPrice,
-        change24h: t.change24h + chg * 0.2,
-        volume24h: t.volume24h * (1 + (rng() - 0.5) * 0.02),
-        updatedAt: Date.now()
-      };
-      // mutate cached array immutably
-      const next = tokens.map((row) => (row.id === ev.id ? { ...row, ...ev } : row));
-      client.setQueryData<Token[]>(key, next);
-    }
-  });
+      const now = Date.now();
+
+      return prev.map((t) => {
+        const price = Number(t.price ?? 0);
+        if (!Number.isFinite(price) || price <= 0) {
+          return { ...t, updatedAt: now };
+        }
+
+        // Random ± drift
+        const pct = (Math.random() - 0.5) * 2 * drift; // e.g., -0.03 .. +0.03
+        const next = Math.max(0.00001, price * (1 + pct));
+        const deltaPct = ((next - price) / price) * 100;
+
+        return {
+          ...t,
+          price: Number(next.toFixed(5)),
+          change24h: Number(((t.change24h ?? 0) + deltaPct * 0.2).toFixed(2)),
+          updatedAt: now,
+        };
+      });
+    });
+  }, interval);
+
+  const stop = () => clearInterval(timer);
+  return stop;
 }
-
-export function useRealtimeMock() {
-  const client = useQueryClient();
-  useEffect(() => {
-    const id = setInterval(() => tick(client), 2000);
-    return () => clearInterval(id);
-  }, [client]);
-}
-
